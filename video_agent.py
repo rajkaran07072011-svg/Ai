@@ -19,7 +19,10 @@ from google.genai import types
 
 TEXT_MODEL = os.getenv("TEXT_MODEL", "gemini-3.5-flash-lite")
 
-client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+client = genai.Client(
+    api_key=os.environ["GEMINI_API_KEY"],
+    http_options=types.HttpOptions(api_version=os.getenv("API_VERSION", "v1beta")),
+)
 
 
 VIDEO_MODEL = os.getenv("VIDEO_MODEL", "gemini-omni-1.1-flash")
