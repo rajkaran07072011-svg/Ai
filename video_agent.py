@@ -128,6 +128,20 @@ def run_with_watchdog(fn, seconds: int):
     return box.get("v")
 
 
+class ClipFailed(Exception):
+    """Google ने साफ़ बताया कि जनरेशन फेल हुआ (दोबारा सीधा कॉल करने का फ़ायदा नहीं)।"""
+
+
+def describe(obj) -> str:
+    for fn in ("model_dump_json", "to_json_dict"):
+        try:
+            v = getattr(obj, fn)()
+            return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
+        except Exception:  # noqa: BLE001
+            pass
+    return repr(obj)
+
+
 def generate_clip(prompt: str, out: Path, aspect: str) -> Path:
     """Gemini Omni (Interactions API) से एक क्लिप बनाकर सेव करता है।"""
     # तरीका 1: बैकग्राउंड मोड + पोलिंग
@@ -144,8 +158,14 @@ def generate_clip(prompt: str, out: Path, aspect: str) -> Path:
             it = run_with_watchdog(lambda: client.interactions.get(id=it.id), 120)
             print(f"   ... बन रहा है ({int(time.time() - t0)} सेकंड)", flush=True)
         if it.status != "completed":
-            raise RuntimeError(f"स्थिति: {it.status}")
+            print("   Google का पूरा जवाब (एरर की वजह यहाँ दिखेगी):", flush=True)
+            print("   " + describe(it)[:2000], flush=True)
+            raise ClipFailed(f"स्थिति: {it.status}")
         return save_video(it, out)
+    except ClipFailed as e:
+        raise SystemExit(
+            f"क्लिप नहीं बन पाई ({e}). आम वजहें: Google AI Studio में बिलिंग चालू न होना, "
+            "कोटा खत्म होना, या प्रॉम्प्ट पर सेफ्टी रोक। ऊपर के जवाब में वजह देखें।")
     except Exception as e:  # noqa: BLE001
         print(f"   तरीका 1 फेल: {type(e).__name__}: {str(e)[:300]}", flush=True)
 
