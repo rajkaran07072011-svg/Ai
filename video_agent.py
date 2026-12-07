@@ -17,10 +17,28 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-TEXT_MODEL = os.getenv("TEXT_MODEL", "gemini-2.5-flash")
-VIDEO_MODEL = os.getenv("VIDEO_MODEL", "veo-3.0-fast-generate-001")  # चाहें तो बदल सकते हैं
+TEXT_MODEL = os.getenv("TEXT_MODEL", "gemini-3.5-flash-lite")
 
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+
+
+def pick_video_model() -> str:
+    """उपलब्ध Veo मॉडल खुद ढूँढता है (नाम बदल जाए तो भी चले)।"""
+    if os.getenv("VIDEO_MODEL"):
+        return os.environ["VIDEO_MODEL"]
+    try:
+        names = [m.name.replace("models/", "") for m in client.models.list()
+                 if "veo" in m.name.lower()]
+        fast = [n for n in names if "fast" in n]
+        if fast or names:
+            return (fast or names)[0]
+    except Exception as e:
+        print("मॉडल लिस्ट नहीं मिली, डिफ़ॉल्ट इस्तेमाल हो रहा है:", e)
+    return "veo-3.0-fast-generate-001"
+
+
+VIDEO_MODEL = pick_video_model()
+print("Veo मॉडल:", VIDEO_MODEL)
 
 
 def write_scene_prompts(idea: str, n: int) -> list[str]:
