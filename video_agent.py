@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -71,44 +72,92 @@ def write_scene_prompts(idea: str, n: int) -> list[str]:
             for i in range(n)]
 
 
+def save_video(interaction, out: Path) -> Path:
+    """जवाब से वीडियो निकालकर फाइल में सेव करता है (लिंक हो या सीधा डेटा)।"""
+    video = interaction.output_video
+    uri = getattr(video, "uri", None)
+    data = getattr(video, "data", None)
+    if data:
+        out.write_bytes(base64.b64decode(data))
+        return out
+    if uri:
+        file_id = uri.split("/")[-1].split(":")[0]
+        deadline = time.time() + 600
+        while True:
+            state = client.files.get(name=f"files/{file_id}").state.name
+            print("   फाइल की स्थिति:", state, flush=True)
+            if state == "ACTIVE":
+                break
+            if state == "FAILED":
+                raise RuntimeError("वीडियो जनरेशन फेल हुआ")
+            if time.time() > deadline:
+                raise TimeoutError("वीडियो 10 मिनट में तैयार नहीं हुआ")
+            time.sleep(5)
+        client.files.download(file=uri, destination=str(out))
+        return out
+    raise RuntimeError("जवाब में वीडियो नहीं मिला")
+
+
+def clip_request(prompt: str, aspect: str, **extra):
+    return client.interactions.create(
+        model=VIDEO_MODEL,
+        input=prompt,
+        response_format={"type": "video", "aspect_ratio": aspect,
+                         "resolution": "720p", "delivery": "uri"},
+        **extra,
+    )
+
+
+def run_with_watchdog(fn, seconds: int):
+    """fn को अलग थ्रेड में चलाता है; seconds में न लौटे तो TimeoutError।"""
+    box = {}
+
+    def target():
+        try:
+            box["v"] = fn()
+        except BaseException as e:  # noqa: BLE001
+            box["e"] = e
+
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    t.join(seconds)
+    if t.is_alive():
+        raise TimeoutError(f"{seconds} सेकंड में जवाब नहीं आया")
+    if "e" in box:
+        raise box["e"]
+    return box.get("v")
+
+
 def generate_clip(prompt: str, out: Path, aspect: str) -> Path:
     """Gemini Omni (Interactions API) से एक क्लिप बनाकर सेव करता है।"""
-    last_err = None
-    for attempt in (1, 2):
-        try:
-            t0 = time.time()
-            print(f"   कोशिश {attempt}: वीडियो माँगा गया...", flush=True)
-            interaction = client.interactions.create(
-                model=VIDEO_MODEL,
-                input=prompt,
-                response_format={"type": "video", "aspect_ratio": aspect,
-                                 "resolution": "720p", "delivery": "uri"},
-            )
-            print(f"   जवाब मिला ({int(time.time() - t0)} सेकंड)", flush=True)
-            video = interaction.output_video
-            uri = getattr(video, "uri", None)
-            if uri:
-                file_id = uri.split("/")[-1].split(":")[0]
-                deadline = time.time() + 600
-                while True:
-                    f = client.files.get(name=f"files/{file_id}")
-                    state = f.state.name
-                    print("   फाइल की स्थिति:", state, flush=True)
-                    if state == "ACTIVE":
-                        break
-                    if state == "FAILED":
-                        raise RuntimeError("वीडियो जनरेशन फेल हुआ")
-                    if time.time() > deadline:
-                        raise TimeoutError("वीडियो 10 मिनट में तैयार नहीं हुआ")
-                    time.sleep(5)
-                client.files.download(file=uri, destination=str(out))
-            else:
-                out.write_bytes(base64.b64decode(video.data))
-            return out
-        except Exception as e:  # noqa: BLE001
-            last_err = e
-            print(f"   एरर: {type(e).__name__}: {e}", flush=True)
-    raise SystemExit(f"क्लिप नहीं बन पाई: {last_err}")
+    # तरीका 1: बैकग्राउंड मोड + पोलिंग
+    try:
+        print("   तरीका 1: बैकग्राउंड मोड में वीडियो माँगा गया...", flush=True)
+        t0 = time.time()
+        it = run_with_watchdog(lambda: clip_request(prompt, aspect, background=True), 120)
+        print("   इंटरैक्शन बना, स्थिति:", it.status, flush=True)
+        deadline = time.time() + 600
+        while it.status == "in_progress":
+            if time.time() > deadline:
+                raise TimeoutError("10 मिनट में वीडियो तैयार नहीं हुआ")
+            time.sleep(10)
+            it = run_with_watchdog(lambda: client.interactions.get(id=it.id), 120)
+            print(f"   ... बन रहा है ({int(time.time() - t0)} सेकंड)", flush=True)
+        if it.status != "completed":
+            raise RuntimeError(f"स्थिति: {it.status}")
+        return save_video(it, out)
+    except Exception as e:  # noqa: BLE001
+        print(f"   तरीका 1 फेल: {type(e).__name__}: {str(e)[:300]}", flush=True)
+
+    # तरीका 2: सीधा कॉल, सख़्त समय-सीमा के साथ
+    try:
+        print("   तरीका 2: सीधा कॉल (अधिकतम 10 मिनट)...", flush=True)
+        t0 = time.time()
+        it = run_with_watchdog(lambda: clip_request(prompt, aspect), 600)
+        print(f"   जवाब मिला ({int(time.time() - t0)} सेकंड)", flush=True)
+        return save_video(it, out)
+    except Exception as e:  # noqa: BLE001
+        raise SystemExit(f"क्लिप नहीं बन पाई: {type(e).__name__}: {str(e)[:500]}")
 
 
 def run(cmd: list[str]):
