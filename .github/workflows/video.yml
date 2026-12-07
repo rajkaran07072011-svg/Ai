@@ -1,1 +1,49 @@
+name: Make Video
 
+on:
+  workflow_dispatch:
+    inputs:
+      idea:
+        description: "वीडियो का आइडिया"
+        required: true
+      scenes:
+        description: "सीन की संख्या"
+        default: "3"
+      title:
+        description: "टाइटल (खाली छोड़ सकते हैं)"
+        default: ""
+      aspect:
+        description: "9:16 (रील) या 16:9"
+        default: "9:16"
+
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install
+        run: pip install google-genai
+
+      - name: Generate video
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          IDEA: ${{ inputs.idea }}
+          SCENES: ${{ inputs.scenes }}
+          TITLE: ${{ inputs.title }}
+          ASPECT: ${{ inputs.aspect }}
+        run: |
+          ARGS=(--scenes "$SCENES" --aspect "$ASPECT")
+          if [ -n "$TITLE" ]; then ARGS+=(--title "$TITLE"); fi
+          python video_agent.py "$IDEA" "${ARGS[@]}"
+
+      - name: Upload final video
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-video
+          path: output/final_video.mp4
