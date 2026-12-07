@@ -7,11 +7,11 @@ AI Video Agent
     python video_agent.py "बारिश में चाय पीता एक बूढ़ा आदमी" --scenes 3 --music music.mp3
 """
 import argparse
+import base64
 import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 from google import genai
@@ -22,23 +22,8 @@ TEXT_MODEL = os.getenv("TEXT_MODEL", "gemini-3.5-flash-lite")
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
 
-def pick_video_model() -> str:
-    """उपलब्ध Veo मॉडल खुद ढूँढता है (नाम बदल जाए तो भी चले)।"""
-    if os.getenv("VIDEO_MODEL"):
-        return os.environ["VIDEO_MODEL"]
-    try:
-        names = [m.name.replace("models/", "") for m in client.models.list()
-                 if "veo" in m.name.lower()]
-        fast = [n for n in names if "fast" in n]
-        if fast or names:
-            return (fast or names)[0]
-    except Exception as e:
-        print("मॉडल लिस्ट नहीं मिली, डिफ़ॉल्ट इस्तेमाल हो रहा है:", e)
-    return "veo-3.0-fast-generate-001"
-
-
-VIDEO_MODEL = pick_video_model()
-print("Veo मॉडल:", VIDEO_MODEL)
+VIDEO_MODEL = os.getenv("VIDEO_MODEL", "gemini-omni-1.1-flash")
+print("वीडियो मॉडल:", VIDEO_MODEL)
 
 
 def write_scene_prompts(idea: str, n: int) -> list[str]:
@@ -59,19 +44,13 @@ def write_scene_prompts(idea: str, n: int) -> list[str]:
 
 
 def generate_clip(prompt: str, out: Path, aspect: str) -> Path:
-    """Veo से एक क्लिप बनाकर सेव करता है।"""
-    op = client.models.generate_videos(
+    """Gemini Omni (Interactions API) से एक क्लिप बनाकर सेव करता है।"""
+    interaction = client.interactions.create(
         model=VIDEO_MODEL,
-        prompt=prompt,
-        config=types.GenerateVideosConfig(aspect_ratio=aspect),
+        input=prompt,
+        response_format={"type": "video", "aspect_ratio": aspect, "resolution": "720p"},
     )
-    while not op.done:
-        print("   ... वीडियो बन रहा है")
-        time.sleep(10)
-        op = client.operations.get(op)
-    video = op.response.generated_videos[0]
-    client.files.download(file=video.video)
-    video.video.save(str(out))
+    out.write_bytes(base64.b64decode(interaction.output_video.data))
     return out
 
 
@@ -79,6 +58,13 @@ def run(cmd: list[str]):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit(f"ffmpeg error:\n{r.stderr[-1500:]}")
+
+
+def has_audio(path: Path) -> bool:
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a",
+                        "-show_entries", "stream=index", "-of", "csv=p=0", str(path)],
+                       capture_output=True, text=True)
+    return bool(r.stdout.strip())
 
 
 def edit(clips: list[Path], final: Path, music: str | None, title: str | None):
@@ -101,10 +87,15 @@ def edit(clips: list[Path], final: Path, music: str | None, title: str | None):
         current = titled
 
     if music and Path(music).exists():
-        run(["ffmpeg", "-y", "-i", str(current), "-stream_loop", "-1", "-i", music,
-             "-filter_complex",
-             "[1:a]volume=0.25[m];[0:a][m]amix=inputs=2:duration=first[a]",
-             "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-shortest", str(final)])
+        if has_audio(current):
+            run(["ffmpeg", "-y", "-i", str(current), "-stream_loop", "-1", "-i", music,
+                 "-filter_complex",
+                 "[1:a]volume=0.25[m];[0:a][m]amix=inputs=2:duration=first[a]",
+                 "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-shortest", str(final)])
+        else:
+            run(["ffmpeg", "-y", "-i", str(current), "-stream_loop", "-1", "-i", music,
+                 "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac",
+                 "-shortest", str(final)])
     else:
         current.replace(final)
 
