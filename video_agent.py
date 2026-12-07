@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from google import genai
@@ -21,7 +22,10 @@ TEXT_MODEL = os.getenv("TEXT_MODEL", "gemini-3.5-flash-lite")
 
 client = genai.Client(
     api_key=os.environ["GEMINI_API_KEY"],
-    http_options=types.HttpOptions(api_version=os.getenv("API_VERSION", "v1beta")),
+    http_options=types.HttpOptions(
+        api_version=os.getenv("API_VERSION", "v1beta"),
+        timeout=600_000,  # 10 मिनट से ज़्यादा किसी कॉल को अटकने नहीं देंगे
+    ),
 )
 
 
@@ -48,13 +52,42 @@ def write_scene_prompts(idea: str, n: int) -> list[str]:
 
 def generate_clip(prompt: str, out: Path, aspect: str) -> Path:
     """Gemini Omni (Interactions API) से एक क्लिप बनाकर सेव करता है।"""
-    interaction = client.interactions.create(
-        model=VIDEO_MODEL,
-        input=prompt,
-        response_format={"type": "video", "aspect_ratio": aspect, "resolution": "720p"},
-    )
-    out.write_bytes(base64.b64decode(interaction.output_video.data))
-    return out
+    last_err = None
+    for attempt in (1, 2):
+        try:
+            t0 = time.time()
+            print(f"   कोशिश {attempt}: वीडियो माँगा गया...", flush=True)
+            interaction = client.interactions.create(
+                model=VIDEO_MODEL,
+                input=prompt,
+                response_format={"type": "video", "aspect_ratio": aspect,
+                                 "resolution": "720p", "delivery": "uri"},
+            )
+            print(f"   जवाब मिला ({int(time.time() - t0)} सेकंड)", flush=True)
+            video = interaction.output_video
+            uri = getattr(video, "uri", None)
+            if uri:
+                file_id = uri.split("/")[-1].split(":")[0]
+                deadline = time.time() + 600
+                while True:
+                    f = client.files.get(name=f"files/{file_id}")
+                    state = f.state.name
+                    print("   फाइल की स्थिति:", state, flush=True)
+                    if state == "ACTIVE":
+                        break
+                    if state == "FAILED":
+                        raise RuntimeError("वीडियो जनरेशन फेल हुआ")
+                    if time.time() > deadline:
+                        raise TimeoutError("वीडियो 10 मिनट में तैयार नहीं हुआ")
+                    time.sleep(5)
+                client.files.download(file=uri, destination=str(out))
+            else:
+                out.write_bytes(base64.b64decode(video.data))
+            return out
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            print(f"   एरर: {type(e).__name__}: {e}", flush=True)
+    raise SystemExit(f"क्लिप नहीं बन पाई: {last_err}")
 
 
 def run(cmd: list[str]):
