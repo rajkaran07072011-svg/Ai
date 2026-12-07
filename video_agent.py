@@ -34,7 +34,8 @@ print("वीडियो मॉडल:", VIDEO_MODEL)
 
 
 def write_scene_prompts(idea: str, n: int) -> list[str]:
-    """Gemini से n सीन के अंग्रेज़ी वीडियो प्रॉम्प्ट बनवाता है।"""
+    """Gemini से n सीन के अंग्रेज़ी वीडियो प्रॉम्प्ट बनवाता है।
+    सर्वर व्यस्त हो तो दोबारा कोशिश करता है, फिर भी न चले तो सीधे आइडिया से सीन बना लेता है।"""
     ask = (
         f"Video idea: {idea}\n"
         f"Write exactly {n} cinematic scene prompts for an AI video generator, "
@@ -42,12 +43,32 @@ def write_scene_prompts(idea: str, n: int) -> list[str]:
         "Describe subject, camera movement, lighting and mood. "
         "Return ONLY a JSON array of strings."
     )
-    resp = client.models.generate_content(
-        model=TEXT_MODEL,
-        contents=ask,
-        config=types.GenerateContentConfig(response_mime_type="application/json"),
-    )
-    return json.loads(resp.text)[:n]
+    models = []
+    for m in [TEXT_MODEL, "gemini-3.5-flash", "gemini-3.5-flash-lite"]:
+        if m not in models:
+            models.append(m)
+    for model in models:
+        for attempt in (1, 2, 3):
+            try:
+                resp = client.models.generate_content(
+                    model=model,
+                    contents=ask,
+                    config=types.GenerateContentConfig(response_mime_type="application/json"),
+                )
+                prompts = json.loads(resp.text)[:n]
+                if prompts:
+                    return prompts
+            except Exception as e:  # noqa: BLE001
+                print(f"   टेक्स्ट मॉडल {model}, कोशिश {attempt}: {type(e).__name__}", flush=True)
+                if "404" in str(e) or "NOT_FOUND" in str(e):
+                    break  # इस नाम का मॉडल नहीं है, अगला आज़माओ
+                time.sleep(10 * attempt)
+    print("   Gemini टेक्स्ट अभी उपलब्ध नहीं; आइडिया से सीधे सीन बनाए जा रहे हैं।", flush=True)
+    angles = ["wide establishing shot", "medium shot", "close-up detail shot",
+              "tracking shot", "aerial shot", "low-angle shot"]
+    return [f"Cinematic {angles[i % len(angles)]}, 9 seconds: {idea}. "
+            "Consistent characters and setting, natural lighting, smooth camera movement."
+            for i in range(n)]
 
 
 def generate_clip(prompt: str, out: Path, aspect: str) -> Path:
